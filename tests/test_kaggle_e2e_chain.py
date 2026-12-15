@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from kaggle.kaggle_utils import (
+from kaggle_runners.kaggle_utils import (
     checkpoint_mirror,
     get_directory_size_mb,
     locate_stage1_artifacts,
@@ -175,7 +175,7 @@ class TestKaggleE2EChain(unittest.TestCase):
         }, indent=2))
 
         # 3. Simulate final table export (as in stage3_crossfit_and_tables.py)
-        from kaggle.stage3_crossfit_and_tables import export_final_tables
+        from kaggle_runners.stage3_crossfit_and_tables import export_final_tables
         export_final_tables(output_dir=stage3_out)
 
         # Verify final tables

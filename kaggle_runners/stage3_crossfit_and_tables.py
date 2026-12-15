@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from kaggle.kaggle_utils import (
+from kaggle_runners.kaggle_utils import (
     IS_KAGGLE,
     KAGGLE_INPUT,
     KAGGLE_WORKING,

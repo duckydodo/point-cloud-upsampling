@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from kaggle.kaggle_utils import (
+from kaggle_runners.kaggle_utils import (
     _validate_s3dis_dense,
     materialize_sparse25,
     prepare_s3dis_from_kaggle_input,

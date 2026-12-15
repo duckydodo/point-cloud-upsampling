@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kaggle.kaggle_utils import (
+from kaggle_runners.kaggle_utils import (
     checkpoint_mirror,
     get_directory_size_mb,
     list_kaggle_inputs,
@@ -150,6 +150,33 @@ class TestKaggleMilestone2(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx2:
             locate_stage2_artifacts(stage2_input_dir=str(empty_dir), smoke_test=False)
         self.assertIn("ERROR: Stage 2 artifacts not found!", str(ctx2.exception))
+
+    def test_patch_pointcept_idempotent_with_numpy_and_torch_guards(self):
+        """Test patch_pointcept injects RandomSparsify, SphereCrop, torch.load, and NumPy 2.x guards idempotently."""
+        import numpy as np
+        from pcseg.compat import patch_pointcept
+
+        pdir = self.temp_path / "Pointcept"
+        (pdir / "pointcept" / "datasets").mkdir(parents=True)
+        transform_py = pdir / "pointcept" / "datasets" / "transform.py"
+        init_py = pdir / "pointcept" / "__init__.py"
+        transform_py.write_text("# base transforms\n")
+        init_py.write_text("# pointcept init\n")
+
+        self.assertTrue(patch_pointcept(pdir))
+        self.assertFalse(patch_pointcept(pdir))
+
+        t_text = transform_py.read_text()
+        i_text = init_py.read_text()
+        self.assertEqual(t_text.count("class RandomSparsify"), 1)
+        self.assertEqual(t_text.count('name="SphereCrop", force=True'), 1)
+        self.assertEqual(i_text.count("def _safe_torch_load"), 1)
+        self.assertEqual(i_text.count("pcseg patch: PyTorch 2.6+"), 1)
+        self.assertEqual(i_text.count("pcseg patch: NumPy 2.x"), 1)
+
+        # Verify NumPy 2.x removed aliases are safely available after importing pcseg.compat
+        for alias in ("float", "int", "bool", "object", "NaN", "Inf"):
+            self.assertIn(alias, np.__dict__)
 
 
 if __name__ == "__main__":

@@ -76,7 +76,11 @@ def main(argv=None):
 
     opt = torch.optim.Adam(model.parameters(), lr=a.lr)
     steps_per_epoch = max(1, len(X) // a.batch)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.epochs * steps_per_epoch, pct_start=0.1)
+    total_steps = max(1, a.epochs * steps_per_epoch)
+    if total_steps * 0.1 > 1.0:
+        sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total_steps, pct_start=0.1)
+    else:
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     log, best = [], float("inf")

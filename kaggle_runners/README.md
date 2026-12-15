@@ -37,7 +37,8 @@ flowchart TD
 ## 2. Directory Structure
 
 ```text
-kaggle/
+kaggle_runners/
+├── __init__.py                        # Package marker (avoids shadowing global kaggle SDK)
 ├── README.md                          # This runbook
 ├── kaggle_utils.py                    # Shared Kaggle utilities (environment, GPU pinning, TimeGuard)
 ├── stage1_data_and_upsampler.py       # Stage 1 executable Python runner
@@ -54,9 +55,9 @@ kaggle/
 
 ### Stage 1: Data Preparation & Upsampler Training
 1. In Kaggle, create a new Notebook with **GPU T4** or **GPU T4 x2** accelerator.
-2. Upload `kaggle/stage1_data_and_upsampler.ipynb` or run:
+2. Upload `kaggle_runners/stage1_data_and_upsampler.ipynb` or run:
    ```bash
-   python kaggle/stage1_data_and_upsampler.py
+   PYTHONUNBUFFERED=1 python -u -m kaggle_runners.stage1_data_and_upsampler
    ```
    *(For a fast 5-minute sanity test, append `--smoke-test`)*.
 3. Click **"Save Version" -> "Save & Run All (Commit)"**.
@@ -67,9 +68,9 @@ kaggle/
 2. Under **"Add Input"**, attach:
    - Your S3DIS dataset (or synthetic).
    - The Stage 1 output dataset (`stage1_out`).
-3. Upload `kaggle/stage2_baselines_and_eval.ipynb` or run:
+3. Upload `kaggle_runners/stage2_baselines_and_eval.ipynb` or run:
    ```bash
-   python kaggle/stage2_baselines_and_eval.py --stage1-input /kaggle/input/stage1-out
+   PYTHONUNBUFFERED=1 python -u -m kaggle_runners.stage2_baselines_and_eval --stage1-input /kaggle/input/stage1-out
    ```
 4. Click **"Save & Run All (Commit)"**.
 5. Save the notebook's output (`stage2_out`) as a Kaggle Dataset.
@@ -79,9 +80,9 @@ kaggle/
 2. Under **"Add Input"**, attach:
    - Stage 1 output dataset (`stage1_out`).
    - Stage 2 output dataset (`stage2_out`).
-3. Upload `kaggle/stage3_crossfit_and_tables.ipynb` or run:
+3. Upload `kaggle_runners/stage3_crossfit_and_tables.ipynb` or run:
    ```bash
-   python kaggle/stage3_crossfit_and_tables.py \
+   PYTHONUNBUFFERED=1 python -u -m kaggle_runners.stage3_crossfit_and_tables \
        --stage1-input /kaggle/input/stage1-out \
        --stage2-input /kaggle/input/stage2-out
    ```

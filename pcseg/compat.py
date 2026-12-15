@@ -243,6 +243,26 @@ except Exception:
     pass
 '''
 
+NUMPY_COMPAT_PATCH = '''
+# ---- pcseg patch: NumPy 2.x removed alias compatibility ----
+try:
+    import numpy as _np
+    if not getattr(_np, "_pcseg_numpy_compat_installed", False):
+        for _alias, _target in [
+            ("float", float),
+            ("int", int),
+            ("bool", bool),
+            ("object", object),
+            ("NaN", _np.nan),
+            ("Inf", _np.inf),
+        ]:
+            if _alias not in _np.__dict__:
+                setattr(_np, _alias, _target)
+        _np._pcseg_numpy_compat_installed = True
+except Exception:
+    pass
+'''
+
 
 def install_torch_load_patch():
     """Patches torch.load in the current process to default to weights_only=False on PyTorch 2.6+."""
@@ -264,11 +284,33 @@ def install_torch_load_patch():
         pass
 
 
+def install_numpy_compat_patch():
+    """Restores removed NumPy 1.x scalar/constant aliases on NumPy 2.x for legacy Pointcept code."""
+    try:
+        import numpy as _np
+        if getattr(_np, "_pcseg_numpy_compat_installed", False):
+            return
+        for _alias, _target in [
+            ("float", float),
+            ("int", int),
+            ("bool", bool),
+            ("object", object),
+            ("NaN", _np.nan),
+            ("Inf", _np.inf),
+        ]:
+            if _alias not in _np.__dict__:
+                setattr(_np, _alias, _target)
+        _np._pcseg_numpy_compat_installed = True
+    except Exception:
+        pass
+
+
 install_torch_load_patch()
+install_numpy_compat_patch()
 
 
 def patch_pointcept(pointcept_dir=None):
-    """Idempotently append RandomSparsify, SphereCrop (mode='all'), and weights_only=False safe torch.load to Pointcept."""
+    """Idempotently append RandomSparsify, SphereCrop (mode='all'), weights_only=False, and NumPy 2.x guards to Pointcept."""
     pdir = Path(pointcept_dir or settings.POINTCEPT)
     f = pdir / "pointcept" / "datasets" / "transform.py"
     if not f.exists():
@@ -284,12 +326,19 @@ def patch_pointcept(pointcept_dir=None):
     if patched:
         f.write_text(text)
 
-    # Patch pointcept/__init__.py for safe checkpoint loading on PyTorch 2.6+
+    # Patch pointcept/__init__.py for safe checkpoint loading (PyTorch 2.6+) and NumPy 2.x aliases
     p_init = pdir / "pointcept" / "__init__.py"
     if p_init.exists():
         init_text = p_init.read_text()
+        init_changed = False
         if "_safe_torch_load" not in init_text:
-            p_init.write_text(init_text + "\n" + TORCH_LOAD_PATCH)
+            init_text = init_text + "\n" + TORCH_LOAD_PATCH
+            init_changed = True
+        if "_pcseg_numpy_compat_installed" not in init_text:
+            init_text = init_text + "\n" + NUMPY_COMPAT_PATCH
+            init_changed = True
+        if init_changed:
+            p_init.write_text(init_text)
             patched = True
     return patched
 

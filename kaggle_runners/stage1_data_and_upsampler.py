@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from kaggle.kaggle_utils import (
+from kaggle_runners.kaggle_utils import (
     IS_KAGGLE,
     KAGGLE_INPUT,
     KAGGLE_WORKING,
@@ -83,7 +83,7 @@ def build_banks(smoke_test=False):
         up_ratio=4,
         n_in=n_in,
         patches_per_room=patches_dev,
-        skip_existing=True,
+        skip_existing=not smoke_test,
     )
 
     print("Building val_x4 (Area 6)...")
@@ -97,7 +97,7 @@ def build_banks(smoke_test=False):
         n_in=n_in,
         patches_per_room=patches_val,
         seed=1,
-        skip_existing=True,
+        skip_existing=not smoke_test,
     )
 
     if not smoke_test:
@@ -126,6 +126,7 @@ def train_upsamplers(train_dev, val, train_full, smoke_test=False, guard=None):
     dev_out = settings.UPSAMPLER / "dev_x4"
     full_out = settings.UPSAMPLER / "full_x4"
 
+    extra = ["--force"] if smoke_test else []
     print(f"\n--- Training Upsampler dev_x4 (Epochs: {epochs}, Batch: {batch}) ---")
     run.py_module(
         "pcseg.pu_train",
@@ -134,7 +135,7 @@ def train_upsamplers(train_dev, val, train_full, smoke_test=False, guard=None):
         "--out", str(dev_out),
         "--epochs", str(epochs),
         "--batch", str(batch),
-        "--force" if smoke_test else "",
+        *extra,
     )
 
     if guard and guard.should_stop():
@@ -149,7 +150,7 @@ def train_upsamplers(train_dev, val, train_full, smoke_test=False, guard=None):
         "--out", str(full_out),
         "--epochs", str(epochs),
         "--batch", str(batch),
-        "--force" if smoke_test else "",
+        *extra,
     )
 
     return dev_out, full_out

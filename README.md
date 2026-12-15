@@ -84,7 +84,7 @@ point-cloud-upsampling/
 │   └── pcseg_part4_pipeline_results.ipynb     # Inference, Rows E-H, evaluation
 ├── scripts/                    # Headless runners
 │   └── run_ptv3.py             # Batch runner for long PTv3 training jobs
-├── kaggle/                     # Modular Kaggle headless batch runners (T4/T4 x2)
+├── kaggle_runners/             # Modular Kaggle headless batch runners (T4/T4 x2)
 │   ├── README.md               # 3-stage Kaggle upload & chaining runbook
 │   ├── kaggle_utils.py         # Ephemeral scratch setup, GPU pinning, TimeGuard
 │   ├── stage1_data_and_upsampler.py (+ .ipynb) # Stage 1 data prep & PUNet

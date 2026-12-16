@@ -331,6 +331,32 @@ class TestKaggleMilestone2(unittest.TestCase):
             for pkg in ("wandb", "h5py", "Pillow", "packaging", "regex", "spconv-cu124", "numpy<2"):
                 self.assertIn(pkg, cmd_args)
 
+    @unittest.skipUnless(HAS_TORCH, "PyTorch required for upsample_scene regression test")
+    def test_upsample_scene_small_cloud_below_patch_size(self):
+        """Test upsample_scene does not raise IndexError when N < patch_size (e.g. N=100 < 256)."""
+        import numpy as np
+        from pcseg.pu_core import PUNet
+        from pcseg.pu_data import interp_scene, upsample_scene
+
+        rng = np.random.default_rng(0)
+        coord = rng.uniform(0.0, 3.0, size=(100, 3)).astype(np.float32)
+        color = rng.integers(0, 256, size=(100, 3)).astype(np.float32)
+
+        model = PUNet(up_ratio=4, k=8, width=16).to("cpu")
+        up_coord, up_color, stats = upsample_scene(
+            model, coord, color, up_ratio=4, n_in=256, batch=4, device="cpu", verbose=False
+        )
+        self.assertEqual(up_coord.ndim, 2)
+        self.assertEqual(up_coord.shape[1], 3)
+        self.assertEqual(up_color.shape, up_coord.shape)
+        self.assertLessEqual(stats["coverage"], 1.0)
+        self.assertGreater(len(up_coord), 0)
+
+        # Also check interp_scene when N < up_ratio
+        ic, irgb = interp_scene(coord[:2], color[:2], up_ratio=4)
+        self.assertEqual(ic.shape, (8, 3))
+        self.assertEqual(irgb.shape, (8, 3))
+
 
 if __name__ == "__main__":
     unittest.main()

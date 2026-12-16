@@ -9,6 +9,14 @@ from pcseg.common import load_room, room_dirs, save_room
 
 
 # ----------------------------------------------------------------------------- patch bank
+def _knn(tree, query, k, n_ref):
+    """Query k nearest neighbors and clamp cKDTree out-of-range sentinel indices when n_ref < k."""
+    d, nn = tree.query(query, k=k, workers=-1)
+    if n_ref > 0:
+        nn = np.clip(nn, 0, n_ref - 1)
+    return d, nn
+
+
 def _voxel_pick(coord, cell, rng, m):
     """Pick m point indices spread uniformly over space (one random point per occupied voxel, then sample voxels)."""
     q = np.floor((coord - coord.min(0)) / cell).astype(np.int64)
@@ -47,8 +55,8 @@ def build_patch_bank(dense_root, sparse_root, areas, out_path, keep_ratio, up_ra
         if len(sp) < n_in or len(de) < ball:
             continue
         ctr = sp[_voxel_pick(sp, cell, rng, patches_per_room)]
-        _, i_sp = cKDTree(sp).query(ctr, k=n_in, workers=-1)
-        _, i_de = cKDTree(de).query(ctr, k=ball, workers=-1)
+        _, i_sp = _knn(cKDTree(sp), ctr, n_in, len(sp))
+        _, i_de = _knn(cKDTree(de), ctr, ball, len(de))
         P = sp[i_sp]                                           # (m, n_in, 3)
         G = de[i_de]                                           # (m, ball, 3)
         if n_gt < ball:
@@ -90,10 +98,11 @@ def fps_torch(xyz, m, seed=0):
 
 
 def _colors_from_neighbours(tree, src_xyz, src_rgb, query, mode="nn", k=3):
+    n_ref = len(src_rgb)
     if mode == "nn":
-        _, nn = tree.query(query, k=1, workers=-1)
+        _, nn = _knn(tree, query, 1, n_ref)
         return src_rgb[nn]
-    d, nn = tree.query(query, k=k, workers=-1)
+    d, nn = _knn(tree, query, k, n_ref)
     w = 1.0 / (d + 1e-6)
     w /= w.sum(1, keepdims=True)
     return (src_rgb[nn] * w[..., None]).sum(1)
@@ -108,13 +117,14 @@ def upsample_scene(model, coord, color, up_ratio=4, n_in=256, batch=64, device="
     import torch
     rng = np.random.default_rng(seed)
     n = len(coord)
+    assert n > 0, "cannot upsample an empty point cloud"
     tree = cKDTree(coord)
-    m_f = int(math.ceil(fps_cover * n / n_in))
-    m_r = int(math.ceil(rand_cover * n / n_in))
+    m_f = max(1, int(math.ceil(fps_cover * n / n_in)))
+    m_r = max(1, int(math.ceil(rand_cover * n / n_in)))
     xyz_t = torch.from_numpy(coord).to(device)
     fps_idx = fps_torch(xyz_t, m_f, seed).cpu().numpy()
     ctr = np.concatenate([fps_idx, rng.choice(n, m_r, replace=m_r > n)])
-    _, nn = tree.query(coord[ctr], k=n_in, workers=-1)
+    _, nn = _knn(tree, coord[ctr], n_in, n)
     cover = np.unique(nn).size / n
     outs = []
     model.eval()
@@ -130,8 +140,11 @@ def upsample_scene(model, coord, color, up_ratio=4, n_in=256, batch=64, device="
     if len(up) > 2 * target:                                  # cheap pre-reduction before the outlier query
         up = up[rng.choice(len(up), 2 * target, replace=False)]
     d1, _ = tree.query(up, k=1, workers=-1)
-    sub = rng.choice(n, min(n, 20000), replace=False)
-    spacing = np.median(tree.query(coord[sub], k=2, workers=-1)[0][:, 1])
+    if n >= 2:
+        sub = rng.choice(n, min(n, 20000), replace=False)
+        spacing = float(np.median(tree.query(coord[sub], k=2, workers=-1)[0][:, 1]))
+    else:
+        spacing = 1.0
     up = up[d1 <= outlier_factor * max(spacing, 1e-6)]
     if len(up) > target:
         up = up[rng.choice(len(up), target, replace=False)]
@@ -147,7 +160,7 @@ def upsample_scene(model, coord, color, up_ratio=4, n_in=256, batch=64, device="
 def interp_scene(coord, color, up_ratio=4):
     """Naive baseline: keep every point, add midpoints to its (up_ratio-1) nearest neighbours (colour = mean)."""
     tree = cKDTree(coord)
-    _, nn = tree.query(coord, k=up_ratio, workers=-1)
+    _, nn = _knn(tree, coord, up_ratio, len(coord))
     pts, cols = [coord], [color]
     for j in range(1, up_ratio):
         pts.append((coord + coord[nn[:, j]]) / 2.0)
@@ -169,7 +182,7 @@ def write_upsampled_dataset(dst_root, src_sparse_root, areas, make_fn, dense_roo
         xyz, rgb = make_fn(d["coord"], d["color"])[:2]
         if area in label_areas:
             dn = load_room(Path(dense_root) / area / room, ("coord", "segment"))
-            _, nn = cKDTree(dn["coord"]).query(xyz, k=1, workers=-1)
+            _, nn = _knn(cKDTree(dn["coord"]), xyz, 1, len(dn["coord"]))
             seg = dn["segment"][nn]
         else:
             seg = -np.ones(len(xyz), dtype=np.int32)

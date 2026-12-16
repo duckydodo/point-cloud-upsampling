@@ -868,9 +868,9 @@ def prepare_s3dis_from_kaggle_input(smoke_test=False, custom_data_root=None):
     settings.DATA.mkdir(parents=True, exist_ok=True)
 
     if smoke_test:
-        print("[Smoke-Test] Generating synthetic S3DIS dataset (1 room per area, 1,000 points)...")
+        print("[Smoke-Test] Generating synthetic S3DIS dataset (1 room per area, 2,000 points)...")
         synth = _load_synth_module()
-        synth.make_dataset(settings.DATA, rooms_per_area=1, n=1000, seed=0)
+        synth.make_dataset(settings.DATA, rooms_per_area=1, n=2000, seed=0)
         _validate_s3dis_dense(target_dense, smoke_test=True)
         return target_dense
 

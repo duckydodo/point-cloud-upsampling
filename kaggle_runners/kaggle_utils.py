@@ -194,17 +194,9 @@ def _find_env_manager(allow_install_uv=True):
 
 
 def _provision_pt_env_py311(env_dir="/tmp/pt_env"):
-    """Creates an isolated Python 3.11 + PyTorch 2.5.1 cu124 + spconv-cu124 env for Pointcept."""
+    """Creates or updates an isolated Python 3.11 + PyTorch 2.5.1 cu124 + spconv-cu124 env for Pointcept."""
     env_path = Path(env_dir)
     pt_py = env_path / "bin" / "python"
-
-    if pt_py.exists():
-        print(f"Found existing isolated Pointcept environment at {env_path}; verifying CUDA spconv...")
-        if _test_cuda_spconv(pt_py, require_cuda=True):
-            print(f"Reusing verified isolated Pointcept interpreter: {pt_py}")
-            return str(pt_py)
-        print(f"Existing {env_path} failed verification; recreating cleanly...")
-        shutil.rmtree(env_path, ignore_errors=True)
 
     pt_deps = [
         "numpy<2",
@@ -219,14 +211,38 @@ def _provision_pt_env_py311(env_dir="/tmp/pt_env"):
         "einops",
         "tensorboard",
         "tensorboardX",
+        "wandb",
+        "h5py",
+        "Pillow",
+        "packaging",
+        "regex",
         "plyfile",
         "torch-geometric",
         "scikit-learn",
     ]
 
+    uv_cmd = _resolve_uv_cmd(allow_install=True)
+
+    if pt_py.exists():
+        print(f"Found existing isolated Pointcept environment at {env_path}; syncing deps & verifying CUDA spconv...")
+        if uv_cmd:
+            r_sync = _run_checked_cmd(
+                [*uv_cmd, "pip", "install", "--python", str(pt_py), *pt_deps],
+                "uv pip sync Pointcept deps (existing pt_env)",
+            )
+        else:
+            r_sync = _run_checked_cmd(
+                [str(pt_py), "-m", "pip", "install", "--no-cache-dir", "-q", *pt_deps],
+                "pip sync Pointcept deps (existing pt_env)",
+            )
+        if r_sync.returncode == 0 and _test_cuda_spconv(pt_py, require_cuda=True):
+            print(f"Reusing verified isolated Pointcept interpreter: {pt_py}")
+            return str(pt_py)
+        print(f"Existing {env_path} failed sync/verification; recreating cleanly...")
+        shutil.rmtree(env_path, ignore_errors=True)
+
     # Build ordered manager attempts: uv first, then validated conda/micromamba/mamba fallbacks
     attempts = []
-    uv_cmd = _resolve_uv_cmd(allow_install=True)
     if uv_cmd:
         attempts.append(("uv", uv_cmd))
     for kind, name in [("conda", "conda"), ("micromamba", "micromamba"), ("mamba", "mamba")]:
@@ -310,6 +326,9 @@ def setup_kaggle_env(install_spconv=True, setup_pointcept=False):
 
     # Default Pointcept interpreter to current sys.executable unless overridden by /tmp/pt_env fallback
     os.environ.setdefault("PCSEG_POINTCEPT_PYTHON", sys.executable)
+    # Disable W&B online prompts/logging in headless Kaggle batch runs
+    os.environ["WANDB_MODE"] = "disabled"
+    os.environ["WANDB_SILENT"] = "true"
 
     # Ensure scratch directories exist
     settings.ensure_dirs()
@@ -382,10 +401,12 @@ def setup_kaggle_env(install_spconv=True, setup_pointcept=False):
     env_setup.PY = os.environ["PCSEG_POINTCEPT_PYTHON"]
     print(f"Pointcept interpreter (PCSEG_POINTCEPT_PYTHON): {env_setup.PY}")
 
-    # Pointcept preparation
+    # Pointcept preparation & import verification
     if setup_pointcept:
         print("\nPreparing Pointcept at pinned commit 1342eda with shims and patches...")
         env_setup.prepare_pointcept()
+        print("\nVerifying Pointcept module imports inside Pointcept interpreter...")
+        env_setup.import_test()
 
     print("=" * 70)
 

@@ -280,6 +280,57 @@ class TestKaggleMilestone2(unittest.TestCase):
             else:
                 os.environ["PCSEG_POINTCEPT_PYTHON"] = orig_pt_py
 
+    def test_wandb_disabled_and_import_test_called(self):
+        """Test pointcept_env disables wandb and setup_kaggle_env runs import_test when setup_pointcept=True."""
+        from unittest import mock
+        from kaggle_runners import kaggle_utils
+        from pcseg import env_setup
+
+        orig_wandb_mode = os.environ.get("WANDB_MODE")
+        orig_wandb_silent = os.environ.get("WANDB_SILENT")
+        try:
+            with mock.patch("kaggle_runners.kaggle_utils.settings.gpu_info", return_value=None), \
+                 mock.patch("pcseg.env_setup.prepare_pointcept") as mock_prep, \
+                 mock.patch("pcseg.env_setup.import_test") as mock_imp:
+                kaggle_utils.setup_kaggle_env(install_spconv=False, setup_pointcept=True)
+                mock_prep.assert_called_once()
+                mock_imp.assert_called_once()
+
+            env = env_setup.pointcept_env()
+            self.assertEqual(env.get("WANDB_MODE"), "disabled")
+            self.assertEqual(env.get("WANDB_SILENT"), "true")
+        finally:
+            if orig_wandb_mode is None:
+                os.environ.pop("WANDB_MODE", None)
+            else:
+                os.environ["WANDB_MODE"] = orig_wandb_mode
+            if orig_wandb_silent is None:
+                os.environ.pop("WANDB_SILENT", None)
+            else:
+                os.environ["WANDB_SILENT"] = orig_wandb_silent
+
+    def test_existing_pt_env_syncs_complete_deps(self):
+        """Test _provision_pt_env_py311 runs uv pip install with wandb/h5py/Pillow/packaging/regex even if pt_env exists."""
+        from types import SimpleNamespace
+        from unittest import mock
+        from kaggle_runners import kaggle_utils
+
+        fake_env = self.temp_path / "pt_env"
+        fake_py = fake_env / "bin" / "python"
+        fake_py.parent.mkdir(parents=True, exist_ok=True)
+        fake_py.write_text("#!/bin/sh\nexit 0\n")
+
+        with mock.patch("kaggle_runners.kaggle_utils._resolve_uv_cmd", return_value=["/usr/bin/uv"]), \
+             mock.patch("kaggle_runners.kaggle_utils._run_checked_cmd", return_value=SimpleNamespace(returncode=0)) as mock_cmd, \
+             mock.patch("kaggle_runners.kaggle_utils._test_cuda_spconv", return_value=True):
+            res = kaggle_utils._provision_pt_env_py311(str(fake_env))
+            self.assertEqual(res, str(fake_py))
+            mock_cmd.assert_called_once()
+            cmd_args = mock_cmd.call_args[0][0]
+            self.assertEqual(cmd_args[:4], ["/usr/bin/uv", "pip", "install", "--python"])
+            for pkg in ("wandb", "h5py", "Pillow", "packaging", "regex", "spconv-cu124", "numpy<2"):
+                self.assertIn(pkg, cmd_args)
+
 
 if __name__ == "__main__":
     unittest.main()

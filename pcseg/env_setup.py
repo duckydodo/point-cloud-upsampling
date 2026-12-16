@@ -95,7 +95,12 @@ def pointcept_env(pointcept_dir=None, stub_dir=None):
     pointcept_dir = str(pointcept_dir or settings.POINTCEPT)
     stub_dir = str(stub_dir or settings.STUBS)
     parts = [pointcept_dir, stub_dir] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])
-    return {**os.environ, "PYTHONPATH": os.pathsep.join(parts)}
+    return {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(parts),
+        "WANDB_MODE": "disabled",
+        "WANDB_SILENT": "true",
+    }
 
 
 def _run(code, env=None, cwd=None):

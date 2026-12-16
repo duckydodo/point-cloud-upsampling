@@ -310,15 +310,27 @@ def copy_directory(src, dst, max_size_gb=15.0):
     return total_gb
 
 
-def find_input_dataset(dataset_name_keywords):
-    """Scans /kaggle/input for directories matching given keywords in priority order."""
+def find_input_dataset(dataset_name_keywords, max_depth=4):
+    """Recursively scans /kaggle/input up to max_depth for directories matching keywords in priority order."""
     if not KAGGLE_INPUT.exists():
         return None
+    dirs = []
+
+    def _walk(p, depth):
+        if depth > max_depth or not p.is_dir():
+            return
+        for item in sorted(p.iterdir()):
+            if item.is_dir():
+                dirs.append(item)
+                if not item.name.startswith("Area_"):
+                    _walk(item, depth + 1)
+
+    _walk(KAGGLE_INPUT, 0)
     for kw in dataset_name_keywords:
         kw_l = kw.lower()
-        for item in KAGGLE_INPUT.iterdir():
-            if item.is_dir() and kw_l in item.name.lower():
-                return item
+        for d in dirs:
+            if kw_l in d.name.lower():
+                return d
     return None
 
 
@@ -344,24 +356,34 @@ def log_disk_usage(output_dir, max_safe_gb=15.0):
     return size_gb
 
 
-def list_kaggle_inputs():
-    """Returns a readable multi-line summary of files and folders in /kaggle/input."""
-    if not KAGGLE_INPUT.exists():
-        return f"Input directory {KAGGLE_INPUT} does not exist."
-    lines = [f"{KAGGLE_INPUT}:"]
-    for item in sorted(KAGGLE_INPUT.iterdir()):
-        if item.is_dir():
-            sub_count = len(list(item.iterdir()))
-            lines.append(f"  [dir]  {item.name} ({sub_count} items)")
-            for sub in sorted(item.iterdir())[:8]:
-                if sub.is_dir():
-                    lines.append(f"    [dir]  {sub.name}/")
-                else:
-                    lines.append(f"    [file] {sub.name} ({sub.stat().st_size / (1024**2):.2f} MB)")
-            if sub_count > 8:
-                lines.append(f"    ... ({sub_count - 8} more items)")
-        else:
-            lines.append(f"  [file] {item.name} ({item.stat().st_size / (1024**2):.2f} MB)")
+def list_kaggle_inputs(root=None, max_depth=4):
+    """Returns a readable multi-line summary of files and folders under /kaggle/input up to max_depth."""
+    base = Path(root) if root else KAGGLE_INPUT
+    if not base.exists():
+        return f"Input directory {base} does not exist."
+    lines = [f"{base}:"]
+
+    def _walk(d, depth):
+        if depth > max_depth:
+            return
+        indent = "  " * depth
+        try:
+            entries = sorted(d.iterdir())
+        except OSError as exc:
+            lines.append(f"{indent}[unreadable: {exc}]")
+            return
+        for item in entries[:15]:
+            if item.is_dir():
+                lines.append(f"{indent}[dir]  {item.name}/")
+                # Stop descending into S3DIS room trees to keep listing compact
+                if not item.name.startswith("Area_") and depth < max_depth:
+                    _walk(item, depth + 1)
+            else:
+                lines.append(f"{indent}[file] {item.name} ({item.stat().st_size / (1024**2):.2f} MB)")
+        if len(entries) > 15:
+            lines.append(f"{indent}... ({len(entries) - 15} more items)")
+
+    _walk(base, 1)
     return "\n".join(lines)
 
 
@@ -597,21 +619,130 @@ def _validate_s3dis_dense(dense_dir, smoke_test=False):
             print("  Notice: Area_5/office_19 not present for individual inspection.")
 
 
+_TAR_SUFFIXES = (".tar", ".tar.gz", ".tgz", ".tar.xz")
+
+
+def _load_synth_module():
+    """Loads REPO_ROOT/tests/synth.py directly by file path to prevent shadowing by global 'tests' packages."""
+    import importlib.util
+
+    synth_path = REPO_ROOT / "tests" / "synth.py"
+    if not synth_path.exists():
+        raise FileNotFoundError(f"Synthetic dataset generator not found at {synth_path}")
+    spec = importlib.util.spec_from_file_location("_pcseg_tests_synth", str(synth_path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not create module spec for {synth_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _has_area_dirs(directory):
+    """Returns True if directory directly contains Area_1 or any Area_* folder."""
+    d = Path(directory)
+    if not d.is_dir():
+        return False
+    if (d / "Area_1").is_dir():
+        return True
+    try:
+        return any(child.is_dir() and child.name.startswith("Area_") for child in d.iterdir())
+    except OSError:
+        return False
+
+
+def _find_tar_files(directory):
+    """Returns sorted tar archive paths directly inside directory."""
+    d = Path(directory)
+    if d.is_file() and d.name.endswith(_TAR_SUFFIXES):
+        return [d]
+    if not d.is_dir():
+        return []
+    try:
+        return sorted(p for p in d.iterdir() if p.is_file() and p.name.endswith(_TAR_SUFFIXES))
+    except OSError:
+        return []
+
+
+def _discover_s3dis_candidates(search_root, max_depth=5):
+    """Recursively walks search_root up to max_depth, stopping once Area_1..Area_6 or *.tar is found."""
+    root = Path(search_root)
+    if not root.exists():
+        return []
+    if root.is_file():
+        return [root] if root.name.endswith(_TAR_SUFFIXES) else []
+
+    found = []
+    seen = set()
+
+    def _walk(d, depth):
+        try:
+            resolved = d.resolve()
+        except OSError:
+            resolved = d
+        if resolved in seen:
+            return
+        seen.add(resolved)
+
+        # Case (a): d/s3dis contains Area_*
+        if _has_area_dirs(d / "s3dis"):
+            found.append(d)
+            return
+
+        # Case (b): d directly contains Area_*
+        if _has_area_dirs(d):
+            found.append(d)
+            return
+
+        # Case (c): d directly contains a *.tar* archive
+        if _find_tar_files(d):
+            found.append(d)
+            return
+
+        if depth >= max_depth:
+            return
+
+        try:
+            subdirs = sorted(p for p in d.iterdir() if p.is_dir() and not p.name.startswith("."))
+        except OSError:
+            return
+        for sub in subdirs:
+            _walk(sub, depth + 1)
+
+    _walk(root, 0)
+
+    kw_priority = ["s3dis-dense", "s3dis", "stanford", "point-cloud", "pcseg-data", "data"]
+
+    def _rank(path):
+        joined = "/".join(part.lower() for part in path.parts)
+        kw_score = len(kw_priority)
+        for i, kw in enumerate(kw_priority):
+            if kw in joined:
+                kw_score = i
+                break
+        is_dir_layout = 0 if (_has_area_dirs(path / "s3dis") or _has_area_dirs(path)) else 1
+        return (kw_score, is_dir_layout, len(path.parts), str(path))
+
+    found.sort(key=_rank)
+    return found
+
+
 def prepare_s3dis_from_kaggle_input(smoke_test=False, custom_data_root=None):
     """Locates and prepares S3DIS dense dataset under settings.DENSE (/tmp/workspace/data/s3dis).
 
-    Supports three Kaggle input mount structures:
+    Recursively discovers Kaggle mounts such as /kaggle/input/datasets/<user>/s3dis-dense/ (up to depth 5).
+    Supports three mount structures:
     (a) Directory containing s3dis/Area_1..Area_6 (symlink or copy)
     (b) Directory containing Area_1..Area_6 directly at root (symlink or copy)
     (c) Archive containing s3dis_dense.tar or *.tar* (extract and normalize)
+
+    When smoke_test=False, raises FileNotFoundError if no valid S3DIS dataset is found.
     """
-    import numpy as np
     target_dense = settings.DENSE
     settings.DATA.mkdir(parents=True, exist_ok=True)
 
     if smoke_test:
         print("[Smoke-Test] Generating synthetic S3DIS dataset (1 room per area, 1,000 points)...")
-        from tests import synth
+        synth = _load_synth_module()
         synth.make_dataset(settings.DATA, rooms_per_area=1, n=1000, seed=0)
         _validate_s3dis_dense(target_dense, smoke_test=True)
         return target_dense
@@ -627,27 +758,23 @@ def prepare_s3dis_from_kaggle_input(smoke_test=False, custom_data_root=None):
         _validate_s3dis_dense(target_dense, smoke_test=False)
         return target_dense
 
-    # Identify candidate search locations
-    candidates = []
-    if custom_data_root and Path(custom_data_root).exists():
-        candidates.append(Path(custom_data_root))
+    # Identify candidate search locations recursively (up to depth 5)
+    if custom_data_root is not None:
+        search_base = Path(custom_data_root)
+        candidates = _discover_s3dis_candidates(search_base, max_depth=5)
     elif KAGGLE_INPUT.exists():
-        kw_priority = ["s3dis-dense", "s3dis", "stanford", "point-cloud", "pcseg-data", "data"]
-        for kw in kw_priority:
-            for item in KAGGLE_INPUT.iterdir():
-                if item.is_dir() and kw in item.name.lower() and item not in candidates:
-                    candidates.append(item)
-        # Also append any remaining directories or archives under /kaggle/input
-        for item in KAGGLE_INPUT.iterdir():
-            if item not in candidates:
-                candidates.append(item)
+        search_base = KAGGLE_INPUT
+        candidates = _discover_s3dis_candidates(KAGGLE_INPUT, max_depth=5)
+    else:
+        search_base = KAGGLE_INPUT
+        candidates = []
 
     print(f"Candidate dataset locations: {[str(c) for c in candidates]}")
 
     prepared = False
     for cand in candidates:
-        # Case (a): cand / "s3dis" exists and contains Area_1
-        if (cand / "s3dis").is_dir() and ((cand / "s3dis" / "Area_1").is_dir() or list((cand / "s3dis").glob("Area_*"))):
+        # Case (a): cand / "s3dis" exists and contains Area_*
+        if _has_area_dirs(cand / "s3dis"):
             src_dense = cand / "s3dis"
             print(f"Found Case (a) layout at {src_dense}. Linking to {target_dense}...")
             if target_dense.is_symlink():
@@ -660,8 +787,8 @@ def prepare_s3dis_from_kaggle_input(smoke_test=False, custom_data_root=None):
             prepared = True
             break
 
-        # Case (b): cand contains Area_1 directly at root
-        if cand.is_dir() and ((cand / "Area_1").is_dir() or list(cand.glob("Area_*"))):
+        # Case (b): cand contains Area_* directly at root
+        if _has_area_dirs(cand):
             print(f"Found Case (b) layout at {cand}. Linking to {target_dense}...")
             if target_dense.is_symlink():
                 target_dense.unlink()
@@ -674,15 +801,10 @@ def prepare_s3dis_from_kaggle_input(smoke_test=False, custom_data_root=None):
             break
 
         # Case (c): cand is or contains a tar archive
-        tar_files = []
-        if cand.is_file() and any(cand.name.endswith(ext) for ext in [".tar", ".tar.gz", ".tgz", ".tar.xz"]):
-            tar_files = [cand]
-        elif cand.is_dir():
-            tar_files = list(cand.glob("*.tar*"))
-
+        tar_files = _find_tar_files(cand)
         if tar_files:
             # Prioritize dense archive
-            tar_files.sort(key=lambda p: 0 if "dense" in p.name.lower() else (1 if "s3dis" in p.name.lower() else 2))
+            tar_files.sort(key=lambda p: (0 if "dense" in p.name.lower() else (1 if "s3dis" in p.name.lower() else 2), p.name))
             chosen_tar = tar_files[0]
             print(f"Found Case (c) archive {chosen_tar}. Extracting into {settings.DATA}...")
             subprocess.run(["tar", "-xf", str(chosen_tar), "-C", str(settings.DATA)], check=True)
@@ -715,14 +837,16 @@ def prepare_s3dis_from_kaggle_input(smoke_test=False, custom_data_root=None):
             break
 
     if not prepared or not target_dense.exists() or not (target_dense / "Area_1").is_dir():
-        print("WARNING: Complete S3DIS dense dataset not found in candidates.")
-        print("Falling back to synthetic dataset generation so execution proceeds.")
-        from tests import synth
-        synth.make_dataset(settings.DATA, rooms_per_area=2, n=3000, seed=0)
-        _validate_s3dis_dense(target_dense, smoke_test=True)
-        return target_dense
+        listing = list_kaggle_inputs(root=search_base, max_depth=4)
+        raise FileNotFoundError(
+            "ERROR: Complete S3DIS dense dataset (Area_1..Area_6 or *.tar) not found!\n"
+            f"Searched recursively (up to depth 5) under: {search_base}\n"
+            "Attach a valid S3DIS Kaggle input dataset (e.g. /kaggle/input/datasets/<user>/s3dis-dense/) "
+            "or pass --data-root.\n\n"
+            f"Directory listing (up to depth 4):\n{listing}"
+        )
 
-    _validate_s3dis_dense(target_dense, smoke_test=smoke_test)
+    _validate_s3dis_dense(target_dense, smoke_test=False)
     return target_dense
 
 

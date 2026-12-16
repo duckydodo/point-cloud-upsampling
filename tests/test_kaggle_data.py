@@ -172,6 +172,85 @@ class TestKaggleDataIngestion(unittest.TestCase):
         ok = validate_dataset(smoke_test=True)
         self.assertTrue(ok)
 
+    def test_nested_kaggle_datasets_extracted_layout(self):
+        """Test recursive discovery under /kaggle/input/datasets/<username>/s3dis-dense/ (extracted)."""
+        from kaggle_runners import kaggle_utils
+
+        fake_input = self.temp_path / "kaggle_input"
+        nested_mount = fake_input / "datasets" / "researcher" / "s3dis-dense"
+        self._create_synth_source(nested_mount)  # creates nested_mount / s3dis / Area_1..Area_6
+
+        orig_input = kaggle_utils.KAGGLE_INPUT
+        kaggle_utils.KAGGLE_INPUT = fake_input
+        try:
+            res = prepare_s3dis_from_kaggle_input(smoke_test=False)
+            self.assertTrue(res.is_dir())
+            self.assertTrue((settings.DENSE / "Area_1").is_dir())
+            self.assertTrue((settings.DENSE / "Area_5" / "office_19" / "coord.npy").exists())
+        finally:
+            kaggle_utils.KAGGLE_INPUT = orig_input
+
+    def test_nested_kaggle_datasets_tar_layout(self):
+        """Test recursive discovery under /kaggle/input/datasets/<username>/s3dis-dense/s3dis_dense.tar."""
+        from kaggle_runners import kaggle_utils
+
+        source_root = self.temp_path / "source_nested_tar"
+        dense_src = self._create_synth_source(source_root)
+
+        fake_input = self.temp_path / "kaggle_input_tar"
+        nested_mount = fake_input / "datasets" / "researcher" / "s3dis-dense"
+        nested_mount.mkdir(parents=True, exist_ok=True)
+        tar_path = nested_mount / "s3dis_dense.tar"
+        subprocess.run(["tar", "-cf", str(tar_path), "-C", str(dense_src.parent), "s3dis"], check=True)
+
+        orig_input = kaggle_utils.KAGGLE_INPUT
+        kaggle_utils.KAGGLE_INPUT = fake_input
+        try:
+            res = prepare_s3dis_from_kaggle_input(smoke_test=False)
+            self.assertTrue(res.is_dir())
+            self.assertTrue((settings.DENSE / "Area_1").is_dir())
+            self.assertTrue((settings.DENSE / "Area_5" / "office_19" / "coord.npy").exists())
+        finally:
+            kaggle_utils.KAGGLE_INPUT = orig_input
+
+    def test_missing_dataset_fails_fast_when_not_smoke_test(self):
+        """Test smoke_test=False raises FileNotFoundError with depth-4 listing when no S3DIS dataset exists."""
+        from kaggle_runners import kaggle_utils
+
+        fake_input = self.temp_path / "empty_kaggle_input"
+        (fake_input / "datasets" / "someone" / "unrelated-dataset").mkdir(parents=True, exist_ok=True)
+        (fake_input / "datasets" / "someone" / "unrelated-dataset" / "readme.txt").write_text("not s3dis")
+
+        orig_input = kaggle_utils.KAGGLE_INPUT
+        kaggle_utils.KAGGLE_INPUT = fake_input
+        try:
+            with self.assertRaises(FileNotFoundError) as ctx:
+                prepare_s3dis_from_kaggle_input(smoke_test=False)
+            msg = str(ctx.exception)
+            self.assertIn("unrelated-dataset", msg)
+            self.assertIn("readme.txt", msg)
+        finally:
+            kaggle_utils.KAGGLE_INPUT = orig_input
+
+    def test_load_synth_module_immune_to_tests_shadowing(self):
+        """Test _load_synth_module loads REPO_ROOT/tests/synth.py even when global 'tests' shadows repo."""
+        import sys
+        import types
+        from kaggle_runners import kaggle_utils
+
+        orig_tests = sys.modules.get("tests")
+        fake_global_tests = types.ModuleType("tests")
+        sys.modules["tests"] = fake_global_tests
+        try:
+            synth_mod = kaggle_utils._load_synth_module()
+            self.assertTrue(hasattr(synth_mod, "make_dataset"))
+            self.assertTrue(hasattr(synth_mod, "make_room"))
+        finally:
+            if orig_tests is None:
+                sys.modules.pop("tests", None)
+            else:
+                sys.modules["tests"] = orig_tests
+
 
 if __name__ == "__main__":
     unittest.main()

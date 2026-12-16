@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from pcseg import settings
-from pcseg.env_setup import pointcept_env
+from pcseg.env_setup import pointcept_env, pointcept_python
 
 PYTHON = sys.executable
 NUM_GPUS = 1
@@ -58,7 +58,7 @@ def train_cmd(name, config_path, options=None, resume=True, exp=None):
     else:
         cfg = str(config_path)
         options.update(save_path=str(save))
-    return [PYTHON, "tools/train.py", "--config-file", cfg, "--num-gpus", str(NUM_GPUS), "--options", *_opts(options)]
+    return [pointcept_python(), "tools/train.py", "--config-file", cfg, "--num-gpus", str(NUM_GPUS), "--options", *_opts(options)]
 
 
 def _stream(proc, logf, every):
@@ -114,7 +114,7 @@ def test_cmd(name, tag, config_path, weight, test_root, split="Area_5", options=
     save = Path(exp or settings.EXP) / name / f"test_{tag}"
     o = dict(options or {})
     o.update(save_path=str(save), weight=str(weight), **{"data.test.data_root": str(test_root), "data.test.split": split})
-    return [PYTHON, "tools/test.py", "--config-file", str(config_path), "--num-gpus", str(NUM_GPUS), "--options", *_opts(o)], save / "result"
+    return [pointcept_python(), "tools/test.py", "--config-file", str(config_path), "--num-gpus", str(NUM_GPUS), "--options", *_opts(o)], save / "result"
 
 
 def test(name, tag, test_root, weight=None, config_path=None, split="Area_5", options=None, dry_run=False):

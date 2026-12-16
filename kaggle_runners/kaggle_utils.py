@@ -65,38 +65,152 @@ class TimeGuard:
                 f"(Remaining: {self.remaining_seconds/60:.1f}m)")
 
 
-def _test_cuda_spconv():
-    """Runs a minimal SubMConv3d forward pass in CUDA in a subprocess to ensure spconv is working."""
-    test_code = """
+def _test_cuda_spconv(python_exe=None, require_cuda=False):
+    """Runs a minimal SubMConv3d forward pass in CUDA in a subprocess and prints diagnostics on failure."""
+    py = str(python_exe or sys.executable)
+    req_line = (
+        'assert torch.cuda.is_available(), "torch.cuda.is_available() returned False"\n'
+        if require_cuda
+        else 'if not torch.cuda.is_available():\n    sys.exit(0)\n'
+    )
+    test_code = f"""
 import sys, torch
-if not torch.cuda.is_available():
-    sys.exit(0)
-import spconv.pytorch as spconv
+{req_line}import spconv.pytorch as spconv
+print(f"Checking spconv with python={{sys.version.split()[0]}} torch={{torch.__version__}} cuda={{torch.version.cuda}}")
 coords = torch.unique(torch.randint(0, 20, (200, 3), device="cuda", dtype=torch.int32), dim=0)
 idx = torch.cat([torch.zeros(len(coords), 1, dtype=torch.int32, device="cuda"), coords], 1)
 x = spconv.SparseConvTensor(torch.randn(len(coords), 8, device="cuda"), idx, spatial_shape=[20, 20, 20], batch_size=1)
 y = spconv.SubMConv3d(8, 16, 3, indice_key="t").cuda()(x)
 assert y.features.shape == (len(coords), 16)
+print("spconv SubMConv3d CUDA forward pass OK")
 sys.exit(0)
 """
-    r = subprocess.run([sys.executable, "-c", test_code], capture_output=True, text=True)
-    return r.returncode == 0
+    r = subprocess.run([py, "-c", test_code], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"[spconv CUDA check FAILED] interpreter={py} exit_code={r.returncode}")
+        if r.stdout.strip():
+            print(f"--- spconv check stdout ---\n{r.stdout.strip()}")
+        if r.stderr.strip():
+            print(f"--- spconv check stderr ---\n{r.stderr.strip()}")
+        return False
+    return True
 
 
-def _uninstall_spconv():
+def _uninstall_spconv(python_exe=None):
     """Uninstalls any existing spconv or cumm packages before trying the next candidate."""
+    py = str(python_exe or sys.executable)
     subprocess.run(
-        [sys.executable, "-m", "pip", "uninstall", "-y", "-q", "spconv", "spconv-cu124", "spconv-cu126", "spconv-cu130", "cumm", "cumm-cu130"],
+        [py, "-m", "pip", "uninstall", "-y", "-q", "spconv", "spconv-cu124", "spconv-cu126", "spconv-cu130", "cumm", "cumm-cu130"],
         check=False,
     )
 
 
+def _run_checked_cmd(cmd, label):
+    """Runs a command capturing output; prints stdout/stderr verbosely if it fails."""
+    print(f"[{label}] Running: {' '.join(str(c) for c in cmd)}")
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        print(f"[{label} FAILED] exit_code={r.returncode}")
+        if r.stdout.strip():
+            print(f"--- {label} stdout ---\n{r.stdout.strip()[-3000:]}")
+        if r.stderr.strip():
+            print(f"--- {label} stderr ---\n{r.stderr.strip()[-3000:]}")
+    return r
+
+
+def _find_env_manager():
+    """Finds mamba, conda, or uv for provisioning an isolated Python 3.11 environment."""
+    candidates = [
+        ("mamba", shutil.which("mamba") or ("/opt/conda/bin/mamba" if Path("/opt/conda/bin/mamba").exists() else None)),
+        ("conda", shutil.which("conda") or ("/opt/conda/bin/conda" if Path("/opt/conda/bin/conda").exists() else None)),
+        ("uv", shutil.which("uv") or ("/usr/local/bin/uv" if Path("/usr/local/bin/uv").exists() else None)),
+    ]
+    for kind, path in candidates:
+        if path:
+            return kind, path
+    return None, None
+
+
+def _provision_pt_env_py311(env_dir="/tmp/pt_env"):
+    """Creates an isolated Python 3.11 + PyTorch 2.5.1 cu124 + spconv-cu124 env for Pointcept."""
+    env_path = Path(env_dir)
+    pt_py = env_path / "bin" / "python"
+
+    if pt_py.exists():
+        print(f"Found existing isolated Pointcept environment at {env_path}; verifying CUDA spconv...")
+        if _test_cuda_spconv(pt_py, require_cuda=True):
+            print(f"Reusing verified isolated Pointcept interpreter: {pt_py}")
+            return str(pt_py)
+        print(f"Existing {env_path} failed verification; recreating cleanly...")
+        shutil.rmtree(env_path, ignore_errors=True)
+
+    mgr_kind, mgr_bin = _find_env_manager()
+    if not mgr_bin:
+        raise RuntimeError(
+            "Host spconv CUDA verification failed and none of mamba, conda, or uv was found "
+            "to provision an isolated Python 3.11 + spconv-cu124 environment at /tmp/pt_env."
+        )
+
+    print(f"\nProvisioning isolated Python 3.11 Pointcept environment at {env_path} using {mgr_kind} ({mgr_bin})...")
+    if mgr_kind in ("mamba", "conda"):
+        r_env = _run_checked_cmd([mgr_bin, "create", "-y", "-p", str(env_path), "python=3.11", "pip"], f"{mgr_kind} create")
+    else:
+        r_env = _run_checked_cmd([mgr_bin, "venv", str(env_path), "--python", "3.11", "--seed"], "uv venv")
+    if r_env.returncode != 0 or not pt_py.exists():
+        raise RuntimeError(f"Failed to create isolated Python 3.11 environment at {env_path} using {mgr_kind}.")
+
+    r_torch = _run_checked_cmd(
+        [
+            str(pt_py), "-m", "pip", "install", "--no-cache-dir", "-q",
+            "torch==2.5.1", "torchvision==0.20.1",
+            "--index-url", "https://download.pytorch.org/whl/cu124",
+        ],
+        "pt_env install torch cu124",
+    )
+    if r_torch.returncode != 0:
+        raise RuntimeError("Failed to install torch==2.5.1+cu124 inside /tmp/pt_env.")
+
+    pt_deps = [
+        "spconv-cu124",
+        "scipy",
+        "tqdm",
+        "pyyaml",
+        "addict",
+        "yapf",
+        "timm",
+        "termcolor",
+        "einops",
+        "tensorboard",
+        "tensorboardX",
+        "plyfile",
+        "torch-geometric",
+    ]
+    r_deps = _run_checked_cmd(
+        [str(pt_py), "-m", "pip", "install", "--no-cache-dir", "-q", *pt_deps],
+        "pt_env install spconv-cu124 & Pointcept deps",
+    )
+    if r_deps.returncode != 0:
+        raise RuntimeError("Failed to install spconv-cu124 and Pointcept dependencies inside /tmp/pt_env.")
+
+    if not _test_cuda_spconv(pt_py, require_cuda=True):
+        raise RuntimeError(
+            "Isolated Python 3.11 environment /tmp/pt_env was created, but spconv SubMConv3d "
+            "failed CUDA verification inside /tmp/pt_env/bin/python (see stdout/stderr above)."
+        )
+
+    print(f"SUCCESS: Isolated Pointcept interpreter verified on CUDA: {pt_py}")
+    return str(pt_py)
+
+
 def setup_kaggle_env(install_spconv=True, setup_pointcept=False):
-    """Detects CUDA version, installs verified spconv wheels, and prepares Pointcept at commit 1342eda."""
+    """Detects CUDA version, installs verified spconv (or Python 3.11 /tmp/pt_env fallback), and prepares Pointcept."""
     print("=" * 70)
     print("Initializing Kaggle Environment...")
     print(f"IS_KAGGLE: {IS_KAGGLE}")
     print(f"Python: {sys.version.split()[0]} | Executable: {sys.executable}")
+
+    # Default Pointcept interpreter to current sys.executable unless overridden by /tmp/pt_env fallback
+    os.environ.setdefault("PCSEG_POINTCEPT_PYTHON", sys.executable)
 
     # Ensure scratch directories exist
     settings.ensure_dirs()
@@ -124,13 +238,14 @@ def setup_kaggle_env(install_spconv=True, setup_pointcept=False):
         except Exception:
             pass
 
-    # CUDA-verified spconv installation
+    # CUDA-verified spconv installation (Stages 2 & 3 only)
     if install_spconv and has_cuda:
         print("\nChecking spconv CUDA compatibility...")
-        if _test_cuda_spconv():
-            print("spconv is already installed and verified on CUDA!")
+        if _test_cuda_spconv(sys.executable, require_cuda=True):
+            print("Host spconv is already installed and verified on CUDA!")
+            os.environ["PCSEG_POINTCEPT_PYTHON"] = sys.executable
         else:
-            print("spconv not importable or CUDA test failed. Installing verified wheels...")
+            print("Host spconv not importable or CUDA test failed. Trying host wheels...")
             candidates = [
                 # 1. spconv-cu126 (bundles CUDA 12.6 runtime, supports Python 3.9-3.13, natively supports T4 sm_75)
                 (["pip", "install", "-q", "spconv-cu126"], "spconv-cu126"),
@@ -139,28 +254,31 @@ def setup_kaggle_env(install_spconv=True, setup_pointcept=False):
             ]
             installed_ok = False
             for cmd, name in candidates:
-                print(f"Attempting installation: {name}...")
-                _uninstall_spconv()
-                res = subprocess.run([sys.executable, "-m"] + cmd, check=False)
-                if res.returncode == 0 and _test_cuda_spconv():
-                    print(f"SUCCESS: {name} installed and verified on CUDA SubMConv3d forward pass!")
+                print(f"Attempting host installation: {name}...")
+                _uninstall_spconv(sys.executable)
+                res = _run_checked_cmd([sys.executable, "-m"] + cmd, f"host {name}")
+                if res.returncode == 0 and _test_cuda_spconv(sys.executable, require_cuda=True):
+                    print(f"SUCCESS: Host {name} installed and verified on CUDA SubMConv3d forward pass!")
+                    os.environ["PCSEG_POINTCEPT_PYTHON"] = sys.executable
                     installed_ok = True
                     break
                 else:
-                    print(f"FAILED: {name} did not pass CUDA verification.")
+                    print(f"FAILED: Host {name} did not pass CUDA verification.")
 
             if not installed_ok:
-                _uninstall_spconv()
-                raise RuntimeError(
-                    "CUDA-compatible spconv could not be installed/verified on this environment. "
-                    "Tested spconv-cu126 and cumm-cu130/spconv-cu130; neither passed CUDA SubMConv3d test. "
-                    "Will not fall back to CPU-only spconv as Pointcept requires CUDA sparse convolution."
-                )
+                _uninstall_spconv(sys.executable)
+                print("\nHost spconv wheels failed on this runtime; falling back to isolated Python 3.11 (/tmp/pt_env)...")
+                pt_py = _provision_pt_env_py311("/tmp/pt_env")
+                os.environ["PCSEG_POINTCEPT_PYTHON"] = pt_py
+
+    # Keep pcseg.env_setup.PY synchronized with selected Pointcept interpreter
+    from pcseg import env_setup
+    env_setup.PY = os.environ["PCSEG_POINTCEPT_PYTHON"]
+    print(f"Pointcept interpreter (PCSEG_POINTCEPT_PYTHON): {env_setup.PY}")
 
     # Pointcept preparation
     if setup_pointcept:
         print("\nPreparing Pointcept at pinned commit 1342eda with shims and patches...")
-        from pcseg import env_setup
         env_setup.prepare_pointcept()
 
     print("=" * 70)

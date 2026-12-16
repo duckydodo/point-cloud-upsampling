@@ -12,8 +12,13 @@ from pathlib import Path
 
 from pcseg import settings
 
-PY = sys.executable
+PY = os.environ.get("PCSEG_POINTCEPT_PYTHON") or sys.executable
 POINTCEPT_COMMIT = "1342eda"
+
+
+def pointcept_python():
+    """Returns the Python executable used for Pointcept subprocesses (PCSEG_POINTCEPT_PYTHON or PY)."""
+    return os.environ.get("PCSEG_POINTCEPT_PYTHON") or PY
 
 CHECK = '''
 import sys, torch
@@ -94,7 +99,7 @@ def pointcept_env(pointcept_dir=None, stub_dir=None):
 
 
 def _run(code, env=None, cwd=None):
-    return subprocess.run([PY, "-c", code], capture_output=True, text=True, env=env, cwd=cwd)
+    return subprocess.run([pointcept_python(), "-c", code], capture_output=True, text=True, env=env, cwd=cwd)
 
 
 def check_env():
@@ -146,7 +151,7 @@ def prepare_pointcept(pointcept_dir=None, stub_dir=None, commit=POINTCEPT_COMMIT
     log = subprocess.run(["git", "-C", str(pointcept_dir), "log", "-1", "--format=Pointcept %h (%ad)"], capture_output=True, text=True).stdout.strip()
     print(log)
     print("RandomSparsify patch applied:", patch_pointcept(pointcept_dir))
-    print("stubbed / shimmed:", install_shims(stub_dir))
+    print("stubbed / shimmed:", install_shims(stub_dir, python=pointcept_python()))
 
 
 def import_test(pointcept_dir=None):

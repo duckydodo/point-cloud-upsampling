@@ -1,7 +1,7 @@
 """Stage 1 Kaggle Runner: Data Preparation, Patch Bank Generation, and PUNet Training.
 
 Tasks:
-1. Initialize environment and Pointcept commit 1342eda in /tmp/workspace.
+1. Initialize environment in /tmp/workspace (pure-PyTorch PUNet; spconv and Pointcept not required).
 2. Locate or create S3DIS dense and sparse25 datasets in /tmp/workspace/data.
    (If --smoke-test, generates tiny synthetic rooms via tests/synth.py).
 3. Build patch banks (train_dev_x4.npz, val_x4.npz, train_full_x4.npz).
@@ -36,7 +36,7 @@ from kaggle_runners.kaggle_utils import (
     setup_kaggle_env,
     validate_dataset,
 )
-from pcseg import env_setup, run, settings
+from pcseg import run, settings
 from pcseg.pu_data import build_patch_bank
 
 
@@ -216,9 +216,8 @@ def main():
 
     out_dir = Path(args.output_dir or (KAGGLE_WORKING / "stage1_out"))
 
-    # 1. Environment & Pointcept setup
-    setup_kaggle_env()
-    env_setup.prepare_pointcept()
+    # 1. Environment setup (Stage 1 runs pure-PyTorch PUNet; spconv and Pointcept are not required)
+    setup_kaggle_env(install_spconv=False, setup_pointcept=False)
 
     # 2. Dataset preparation & deterministic sparse split export
     prepare_stage1_datasets(smoke_test=args.smoke_test, custom_data_root=args.data_root, out_dir=out_dir)

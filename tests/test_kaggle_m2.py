@@ -178,6 +178,29 @@ class TestKaggleMilestone2(unittest.TestCase):
         for alias in ("float", "int", "bool", "object", "NaN", "Inf"):
             self.assertIn(alias, np.__dict__)
 
+    def test_pointcept_python_override_in_env_and_run(self):
+        """Test PCSEG_POINTCEPT_PYTHON routes Pointcept train_cmd/test_cmd to isolated interpreter."""
+        from pcseg import env_setup, run
+
+        orig_py = os.environ.get("PCSEG_POINTCEPT_PYTHON")
+        fake_py = "/tmp/pt_env/bin/python"
+        try:
+            os.environ["PCSEG_POINTCEPT_PYTHON"] = fake_py
+            self.assertEqual(env_setup.pointcept_python(), fake_py)
+            t_cmd = run.train_cmd("A_dense", self.temp_path / "cfg.py", exp=self.mock_workspace / "exp")
+            self.assertEqual(t_cmd[0], fake_py)
+            eval_cmd, _ = run.test_cmd(
+                "A_dense", "dense", self.temp_path / "cfg.py",
+                self.temp_path / "w.pth", self.temp_path / "data",
+                exp=self.mock_workspace / "exp",
+            )
+            self.assertEqual(eval_cmd[0], fake_py)
+        finally:
+            if orig_py is None:
+                os.environ.pop("PCSEG_POINTCEPT_PYTHON", None)
+            else:
+                os.environ["PCSEG_POINTCEPT_PYTHON"] = orig_py
+
 
 if __name__ == "__main__":
     unittest.main()

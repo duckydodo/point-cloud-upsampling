@@ -1018,18 +1018,35 @@ def materialize_sparse25(
             dense_segment = np.load(segment_path) if segment_path.exists() else None
             n = dense_coord.shape[0]
 
-            # Determine indices
-            if loaded_indices is not None and room_key in loaded_indices:
-                idx = loaded_indices[room_key]
-            elif loaded_indices is not None and room_key.replace("/", "_") in loaded_indices:
-                idx = loaded_indices[room_key.replace("/", "_")]
-            else:
-                # Deterministic per-room hashing
+            def _deterministic_indices():
                 hash_val = int(hashlib.sha256(f"{area_name}_{room_name}_{keep_ratio}".encode()).hexdigest()[:8], 16)
                 room_seed = (seed + hash_val) % (2**31 - 1)
                 rng = np.random.default_rng(room_seed)
                 k = max(1, int(round(n * keep_ratio)))
-                idx = np.sort(rng.choice(n, k, replace=False))
+                return np.sort(rng.choice(n, k, replace=False))
+
+            # Determine indices
+            idx = None
+            if loaded_indices is not None and room_key in loaded_indices:
+                idx = loaded_indices[room_key]
+            elif loaded_indices is not None and room_key.replace("/", "_") in loaded_indices:
+                idx = loaded_indices[room_key.replace("/", "_")]
+
+            if idx is not None:
+                if len(idx) > 0 and (int(idx.max()) >= n or int(idx.min()) < 0):
+                    if smoke_test:
+                        print(
+                            f"[Smoke-Test] Loaded split indices for {room_key} are out of bounds "
+                            f"for room size {n} (max={int(idx.max())}); using deterministic synthetic split."
+                        )
+                        idx = _deterministic_indices()
+                    else:
+                        raise ValueError(
+                            f"Loaded split indices for {room_key} are out of bounds for room size {n} "
+                            f"(min={int(idx.min())}, max={int(idx.max())})."
+                        )
+            else:
+                idx = _deterministic_indices()
 
             all_indices[room_key] = idx
             total_dense_pts += n

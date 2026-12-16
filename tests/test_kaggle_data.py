@@ -251,6 +251,32 @@ class TestKaggleDataIngestion(unittest.TestCase):
             else:
                 sys.modules["tests"] = orig_tests
 
+    def test_out_of_bounds_split_indices_smoke_vs_strict(self):
+        """Test materialize_sparse25 falls back on OOB indices in smoke_test=True and raises ValueError in smoke_test=False."""
+        synth.make_dataset(self.mock_data, rooms_per_area=1, n=500, seed=7)
+        bad_npz = self.temp_path / "real_split_indices_sparse25.npz"
+        np.savez_compressed(bad_npz, **{"Area_1/office_1": np.array([10, 500, 1001, 250000])})
+
+        # 1. Non-smoke run must fail fast with ValueError
+        with self.assertRaises(ValueError):
+            materialize_sparse25(
+                dense_root=settings.DENSE,
+                sparse_root=self.temp_path / "sp_strict",
+                indices_file=bad_npz,
+                smoke_test=False,
+            )
+
+        # 2. Smoke-test run must ignore OOB real indices cleanly and sample synthetic room
+        sp_smoke = self.temp_path / "sp_smoke"
+        materialize_sparse25(
+            dense_root=settings.DENSE,
+            sparse_root=sp_smoke,
+            indices_file=bad_npz,
+            smoke_test=True,
+        )
+        coord_out = np.load(sp_smoke / "Area_1" / "office_1" / "coord.npy")
+        self.assertEqual(len(coord_out), 125)
+
 
 if __name__ == "__main__":
     unittest.main()

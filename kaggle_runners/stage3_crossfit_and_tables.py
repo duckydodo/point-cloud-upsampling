@@ -48,10 +48,12 @@ def prepare_stage3_datasets(smoke_test=False, custom_data_root=None, split_indic
     """Ensures S3DIS dense and sparse25 datasets are available, reusing Stage 1 split indices if present."""
     dense_path = prepare_s3dis_from_kaggle_input(smoke_test=smoke_test, custom_data_root=custom_data_root)
 
+    if smoke_test and split_indices_path:
+        print(f"[Smoke-Test] Ignoring real Stage 1 split indices ({split_indices_path}) for synthetic rooms.")
     materialize_sparse25(
         dense_root=dense_path,
         sparse_root=settings.SP25,
-        indices_file=split_indices_path,
+        indices_file=None if smoke_test else split_indices_path,
         smoke_test=smoke_test,
     )
 

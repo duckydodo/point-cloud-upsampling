@@ -118,16 +118,78 @@ def _run_checked_cmd(cmd, label):
     return r
 
 
-def _find_env_manager():
-    """Finds mamba, conda, or uv for provisioning an isolated Python 3.11 environment."""
-    candidates = [
-        ("mamba", shutil.which("mamba") or ("/opt/conda/bin/mamba" if Path("/opt/conda/bin/mamba").exists() else None)),
-        ("conda", shutil.which("conda") or ("/opt/conda/bin/conda" if Path("/opt/conda/bin/conda").exists() else None)),
-        ("uv", shutil.which("uv") or ("/usr/local/bin/uv" if Path("/usr/local/bin/uv").exists() else None)),
+def _is_valid_conda_manager(bin_path):
+    """Validates that bin_path is a conda/mamba/micromamba CLI (rejects unrelated tools like BDD mamba)."""
+    if not bin_path or not Path(bin_path).exists():
+        return False
+    try:
+        r_ver = subprocess.run([str(bin_path), "--version"], capture_output=True, text=True, check=False, timeout=15)
+        r_help = subprocess.run([str(bin_path), "create", "--help"], capture_output=True, text=True, check=False, timeout=15)
+    except Exception:
+        return False
+    if r_ver.returncode != 0 or r_help.returncode != 0:
+        return False
+    combined_ver = f"{r_ver.stdout}\n{r_ver.stderr}".lower()
+    combined_help = f"{r_help.stdout}\n{r_help.stderr}".lower()
+    # Genuine conda / conda-forge mamba / micromamba prints conda metadata and supports create --prefix
+    is_conda = ("conda" in combined_ver) or ("conda" in combined_help) or ("micromamba" in Path(bin_path).name.lower())
+    return is_conda and ("prefix" in combined_help or "-p " in combined_help)
+
+
+def _resolve_uv_cmd(allow_install=True):
+    """Finds `uv` (or installs it with pip if missing) and returns the command prefix list, or None."""
+    uv_candidates = [
+        shutil.which("uv"),
+        str(Path.home() / ".local" / "bin" / "uv"),
+        str(Path(sys.executable).parent / "uv"),
+        "/usr/local/bin/uv",
     ]
-    for kind, path in candidates:
-        if path:
-            return kind, path
+    for cand in uv_candidates:
+        if cand and Path(cand).is_file():
+            r = subprocess.run([cand, "--version"], capture_output=True, text=True, check=False)
+            if r.returncode == 0:
+                return [cand]
+
+    r_mod = subprocess.run([sys.executable, "-m", "uv", "--version"], capture_output=True, text=True, check=False)
+    if r_mod.returncode == 0:
+        return [sys.executable, "-m", "uv"]
+
+    if allow_install:
+        print("`uv` not found; installing `uv` via pip...")
+        res = _run_checked_cmd([sys.executable, "-m", "pip", "install", "-q", "uv"], "install uv")
+        if res.returncode == 0:
+            for cand in uv_candidates:
+                if cand and Path(cand).is_file():
+                    r = subprocess.run([cand, "--version"], capture_output=True, text=True, check=False)
+                    if r.returncode == 0:
+                        return [cand]
+            r_mod = subprocess.run([sys.executable, "-m", "uv", "--version"], capture_output=True, text=True, check=False)
+            if r_mod.returncode == 0:
+                return [sys.executable, "-m", "uv"]
+    return None
+
+
+def _find_env_manager(allow_install_uv=True):
+    """Returns (kind, cmd_prefix) preferring `uv` first, then validated conda/micromamba/mamba fallbacks."""
+    uv_cmd = _resolve_uv_cmd(allow_install=allow_install_uv)
+    if uv_cmd:
+        return "uv", uv_cmd
+
+    conda_candidates = [
+        ("conda", shutil.which("conda")),
+        ("conda", "/opt/conda/bin/conda"),
+        ("micromamba", shutil.which("micromamba")),
+        ("micromamba", "/opt/conda/bin/micromamba"),
+        ("mamba", shutil.which("mamba")),
+        ("mamba", "/opt/conda/bin/mamba"),
+    ]
+    seen = set()
+    for kind, path in conda_candidates:
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        if _is_valid_conda_manager(path):
+            return kind, [path]
     return None, None
 
 
@@ -144,33 +206,8 @@ def _provision_pt_env_py311(env_dir="/tmp/pt_env"):
         print(f"Existing {env_path} failed verification; recreating cleanly...")
         shutil.rmtree(env_path, ignore_errors=True)
 
-    mgr_kind, mgr_bin = _find_env_manager()
-    if not mgr_bin:
-        raise RuntimeError(
-            "Host spconv CUDA verification failed and none of mamba, conda, or uv was found "
-            "to provision an isolated Python 3.11 + spconv-cu124 environment at /tmp/pt_env."
-        )
-
-    print(f"\nProvisioning isolated Python 3.11 Pointcept environment at {env_path} using {mgr_kind} ({mgr_bin})...")
-    if mgr_kind in ("mamba", "conda"):
-        r_env = _run_checked_cmd([mgr_bin, "create", "-y", "-p", str(env_path), "python=3.11", "pip"], f"{mgr_kind} create")
-    else:
-        r_env = _run_checked_cmd([mgr_bin, "venv", str(env_path), "--python", "3.11", "--seed"], "uv venv")
-    if r_env.returncode != 0 or not pt_py.exists():
-        raise RuntimeError(f"Failed to create isolated Python 3.11 environment at {env_path} using {mgr_kind}.")
-
-    r_torch = _run_checked_cmd(
-        [
-            str(pt_py), "-m", "pip", "install", "--no-cache-dir", "-q",
-            "torch==2.5.1", "torchvision==0.20.1",
-            "--index-url", "https://download.pytorch.org/whl/cu124",
-        ],
-        "pt_env install torch cu124",
-    )
-    if r_torch.returncode != 0:
-        raise RuntimeError("Failed to install torch==2.5.1+cu124 inside /tmp/pt_env.")
-
     pt_deps = [
+        "numpy<2",
         "spconv-cu124",
         "scipy",
         "tqdm",
@@ -184,22 +221,84 @@ def _provision_pt_env_py311(env_dir="/tmp/pt_env"):
         "tensorboardX",
         "plyfile",
         "torch-geometric",
+        "scikit-learn",
     ]
-    r_deps = _run_checked_cmd(
-        [str(pt_py), "-m", "pip", "install", "--no-cache-dir", "-q", *pt_deps],
-        "pt_env install spconv-cu124 & Pointcept deps",
-    )
-    if r_deps.returncode != 0:
-        raise RuntimeError("Failed to install spconv-cu124 and Pointcept dependencies inside /tmp/pt_env.")
 
-    if not _test_cuda_spconv(pt_py, require_cuda=True):
+    # Build ordered manager attempts: uv first, then validated conda/micromamba/mamba fallbacks
+    attempts = []
+    uv_cmd = _resolve_uv_cmd(allow_install=True)
+    if uv_cmd:
+        attempts.append(("uv", uv_cmd))
+    for kind, name in [("conda", "conda"), ("micromamba", "micromamba"), ("mamba", "mamba")]:
+        for path in (shutil.which(name), f"/opt/conda/bin/{name}"):
+            if path and _is_valid_conda_manager(path) and (kind, [path]) not in attempts:
+                attempts.append((kind, [path]))
+
+    if not attempts:
         raise RuntimeError(
-            "Isolated Python 3.11 environment /tmp/pt_env was created, but spconv SubMConv3d "
-            "failed CUDA verification inside /tmp/pt_env/bin/python (see stdout/stderr above)."
+            "Host spconv CUDA verification failed and none of uv, conda, micromamba, or validated mamba "
+            "is available to provision an isolated Python 3.11 + spconv-cu124 environment at /tmp/pt_env."
         )
 
-    print(f"SUCCESS: Isolated Pointcept interpreter verified on CUDA: {pt_py}")
-    return str(pt_py)
+    last_error = None
+    for mgr_kind, mgr_cmd in attempts:
+        shutil.rmtree(env_path, ignore_errors=True)
+        print(f"\nProvisioning isolated Python 3.11 Pointcept environment at {env_path} using {mgr_kind} ({' '.join(mgr_cmd)})...")
+        if mgr_kind == "uv":
+            r_env = _run_checked_cmd([*mgr_cmd, "venv", "--python", "3.11", str(env_path), "--seed"], "uv venv")
+            if r_env.returncode != 0 or not pt_py.exists():
+                last_error = f"uv venv failed (exit {r_env.returncode})"
+                continue
+            r_torch = _run_checked_cmd(
+                [
+                    *mgr_cmd, "pip", "install", "--python", str(pt_py),
+                    "torch==2.5.1", "torchvision==0.20.1",
+                    "--index-url", "https://download.pytorch.org/whl/cu124",
+                ],
+                "uv pip install torch cu124",
+            )
+            if r_torch.returncode != 0:
+                last_error = f"uv pip install torch cu124 failed (exit {r_torch.returncode})"
+                continue
+            r_deps = _run_checked_cmd(
+                [*mgr_cmd, "pip", "install", "--python", str(pt_py), *pt_deps],
+                "uv pip install spconv-cu124 & Pointcept deps",
+            )
+            if r_deps.returncode != 0:
+                last_error = f"uv pip install spconv-cu124/deps failed (exit {r_deps.returncode})"
+                continue
+        else:
+            r_env = _run_checked_cmd([*mgr_cmd, "create", "-y", "-p", str(env_path), "python=3.11", "pip"], f"{mgr_kind} create")
+            if r_env.returncode != 0 or not pt_py.exists():
+                last_error = f"{mgr_kind} create failed (exit {r_env.returncode})"
+                continue
+            r_torch = _run_checked_cmd(
+                [
+                    str(pt_py), "-m", "pip", "install", "--no-cache-dir", "-q",
+                    "torch==2.5.1", "torchvision==0.20.1",
+                    "--index-url", "https://download.pytorch.org/whl/cu124",
+                ],
+                "pt_env install torch cu124",
+            )
+            if r_torch.returncode != 0:
+                last_error = f"pip install torch cu124 failed (exit {r_torch.returncode})"
+                continue
+            r_deps = _run_checked_cmd(
+                [str(pt_py), "-m", "pip", "install", "--no-cache-dir", "-q", *pt_deps],
+                "pt_env install spconv-cu124 & Pointcept deps",
+            )
+            if r_deps.returncode != 0:
+                last_error = f"pip install spconv-cu124/deps failed (exit {r_deps.returncode})"
+                continue
+
+        if _test_cuda_spconv(pt_py, require_cuda=True):
+            print(f"SUCCESS: Isolated Pointcept interpreter verified on CUDA: {pt_py}")
+            return str(pt_py)
+        last_error = f"spconv SubMConv3d CUDA verification failed inside {pt_py}"
+
+    raise RuntimeError(
+        f"Failed to provision a CUDA-verified Python 3.11 Pointcept environment at {env_path}: {last_error}"
+    )
 
 
 def setup_kaggle_env(install_spconv=True, setup_pointcept=False):
@@ -244,10 +343,17 @@ def setup_kaggle_env(install_spconv=True, setup_pointcept=False):
         if _test_cuda_spconv(sys.executable, require_cuda=True):
             print("Host spconv is already installed and verified on CUDA!")
             os.environ["PCSEG_POINTCEPT_PYTHON"] = sys.executable
+        elif sys.version_info >= (3, 13):
+            print(
+                f"Python {sys.version_info.major}.{sys.version_info.minor} lacks prebuilt spconv CUDA wheels; "
+                "skipping host spconv installs and provisioning isolated Python 3.11 (/tmp/pt_env)..."
+            )
+            pt_py = _provision_pt_env_py311("/tmp/pt_env")
+            os.environ["PCSEG_POINTCEPT_PYTHON"] = pt_py
         else:
             print("Host spconv not importable or CUDA test failed. Trying host wheels...")
             candidates = [
-                # 1. spconv-cu126 (bundles CUDA 12.6 runtime, supports Python 3.9-3.13, natively supports T4 sm_75)
+                # 1. spconv-cu126 (bundles CUDA 12.6 runtime, supports Python 3.9-3.12, natively supports T4 sm_75)
                 (["pip", "install", "-q", "spconv-cu126"], "spconv-cu126"),
                 # 2. CUDA 13.0 fallback from ratharog
                 (["pip", "install", "-q", "cumm-cu130", "spconv-cu130", "--extra-index-url", "https://ratharog.github.io/cumm-spconv/"], "spconv-cu130"),
